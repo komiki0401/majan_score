@@ -14,22 +14,24 @@ let root:Root,host:HTMLDivElement,cloud:CloudConnection,rpc:ReturnType<typeof vi
 const token='a'.repeat(64),id='11111111-1111-4111-8111-111111111111',onState=vi.fn();
 beforeEach(()=>{
  (globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ vi.stubEnv('VITE_SUPABASE_URL','');vi.stubEnv('VITE_SUPABASE_PUBLISHABLE_KEY','');
  localStorage.clear();sessionStorage.clear();localStorage.setItem('janroku-cloud-config',JSON.stringify({url:'https://test.supabase.co',key:'sb_publishable_test'}));
+ vi.spyOn(history,'replaceState').mockImplementation(()=>{});
  assign=vi.fn();vi.stubGlobal('location',{hash:'#group='+token+'&room='+id,origin:'https://example.com',pathname:'/majan_score/',assign});
  rpc=vi.fn(async(name:string)=>({data:name==='jr_group_status'?{version:1}:name==='jr_group_info'?{name:'仲間の雀録',id}:name==='jr_group_room'?{id,state:{...structuredClone(emptyState),name:'仲間の大会'},version:1,updated_at:'date',deleted_at:null}:name==='jr_group_create'?{room_id:id}:[],error:null}));
  from=vi.fn(()=>{throw Error('Public tables must not be used in group mode');});channel=vi.fn(()=>{throw Error('Group credentials must not be sent to Realtime');});
  vi.mocked(createClient).mockReturnValue({rpc,from,channel} as unknown as ReturnType<typeof createClient>);
  host=document.createElement('div');document.body.append(host);root=createRoot(host);
 });
-afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();vi.clearAllMocks();});
+afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks();vi.clearAllMocks();});
 async function mount(){function Example(){cloud=useCloud(onState);return null;}await act(async()=>root.render(<Example/>));}
 it('opens a short URL read-only and blocks writes before issuing requests',async()=>{
  location.hash='#/g/a7K9m2Ab_cD-1234?room='+id;await mount();expect(cloud.readOnly).toBe(true);expect(cloud.groupName).toBe('仲間の雀録');expect(vi.mocked(createClient).mock.calls.at(-1)?.[2]?.global?.headers).toEqual({'x-janroku-view':'a7K9m2Ab_cD-1234'});
  rpc.mockClear();await expect(cloud.saveRemote(emptyState,emptyState)).rejects.toThrow('READ_ONLY');await expect(cloud.createRoom(emptyState)).rejects.toThrow('READ_ONLY');await expect(cloud.renameRoom(id,'変更')).rejects.toThrow('READ_ONLY');expect(rpc).not.toHaveBeenCalled();expect(cloud.editorShareURL()).toBeNull();expect(cloud.shareURL()).not.toContain('edit');
 });
-it('issues a short viewing URL while keeping editing available only to its creator browser or invitation',async()=>{
+it('returns an editing invitation to the creator even when browser storage currently works',async()=>{
  await mount();const original=rpc.getMockImplementation()!;rpc.mockImplementation(async(name:string)=>name==='jr_group_short_link'?{data:{short_id:'a7K9m2Ab_cD-1234'},error:null}:original(name));
- const url=await cloud.createGroup('新しい仲間');expect(url).toBe('https://example.com/majan_score/#/g/a7K9m2Ab_cD-1234');expect(url).not.toMatch(/project=|key=|edit=/);expect(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('janroku-group-editor:')&&key.endsWith(':a7K9m2Ab_cD-1234'))!)).toMatch(/^[a-f0-9]{64}$/);
+ const url=await cloud.createGroup('新しい仲間');expect(url).toMatch(/^https:\/\/example.com\/majan_score\/#\/g\/a7K9m2Ab_cD-1234\?edit=[a-f0-9]{64}$/);expect(url).not.toMatch(/project=|key=/);expect(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('janroku-group-editor:')&&key.endsWith(':a7K9m2Ab_cD-1234'))!)).toMatch(/^[a-f0-9]{64}$/);
 });
 it('initializes the date name only for a newly issued group URL and never reapplies it after success',async()=>{await mount();await cloud.createGroup('新しい仲間');expect(prepareGroupTournament).toHaveBeenCalledTimes(1);expect(vi.mocked(prepareGroupTournament).mock.calls[0][4]).toMatch(/^\d{4}\/\d{2}\/\d{2}（[日月火水木金土]）麻雀会$/);await cloud.createGroup('新しい仲間');expect(prepareGroupTournament).toHaveBeenCalledTimes(1);});
 it('reuses the same automatically named creation after an uncertain response instead of creating another suffix',async()=>{
@@ -78,4 +80,64 @@ it('uses one shared index request per unchanged foreground cycle and detects ano
   expect(rpc.mock.calls.filter(([name])=>name==='jr_group_room')).toHaveLength(1);
   expect(rpc.mock.calls.filter(([name])=>name==='jr_group_changes')).toHaveLength(1);
  }finally{await act(async()=>root.unmount());visible.mockRestore();vi.useRealTimers();root=createRoot(host);}
+});
+it('recovers availability after a network failure without remounting or creating a group',async()=>{
+ const original=rpc.getMockImplementation()!;let offline=true;
+ rpc.mockImplementation(async(name:string)=>name==='jr_group_status'&&offline?{data:null,error:{message:'Failed to fetch'}}:original(name));
+ await mount();expect(cloud.groupAvailable).toBe(false);expect(cloud.groupCreationError).toContain('GROUP_CONNECTION_FAILED');
+ offline=false;await act(async()=>{expect(await cloud.checkGroupAvailability()).toBe(true);});
+ expect(cloud.groupAvailable).toBe(true);expect(cloud.groupCreationError).toBe('');
+ expect(rpc.mock.calls.some(([name])=>name==='jr_group_create')).toBe(false);
+});
+it.each([['PGRST202','GROUP_API_UNAVAILABLE'],['42501','GROUP_PERMISSION_DENIED']])('explains unavailable status %s without exposing server details',async(code,label)=>{
+ const original=rpc.getMockImplementation()!;
+ rpc.mockImplementation(async(name:string)=>name==='jr_group_status'?{data:null,error:{code,message:'private server detail'}}:original(name));
+ await mount();expect(cloud.groupAvailable).toBe(false);expect(cloud.groupCreationError).toContain(label);expect(cloud.groupCreationError).not.toContain('private server detail');
+});
+it('handles a rejected status request and supports retry',async()=>{
+ const original=rpc.getMockImplementation()!;
+ rpc.mockImplementation(async(name:string)=>{if(name==='jr_group_status')throw Error('offline');return original(name);});
+ await mount();expect(cloud.groupCreationError).toContain('GROUP_CONNECTION_FAILED');
+ rpc.mockImplementation(original);await act(async()=>{await cloud.checkGroupAvailability();});expect(cloud.groupAvailable).toBe(true);
+});
+it('ignores an older failed availability response after a newer retry succeeds',async()=>{
+ await mount();const original=rpc.getMockImplementation()!;
+ let failFirst!:(value:{data:null;error:{message:string}})=>void;
+ rpc.mockImplementation((name:string)=>name==='jr_group_status'?new Promise(resolve=>{failFirst=resolve;}):original(name));
+ let first!:Promise<boolean>;
+ await act(async()=>{first=cloud.checkGroupAvailability();});
+ rpc.mockImplementation(original);
+ await act(async()=>{await cloud.checkGroupAvailability();});
+ await act(async()=>{failFirst({data:null,error:{message:'offline'}});await first;});
+ expect(cloud.groupAvailable).toBe(true);expect(cloud.groupCreationError).toBe('');
+});
+it('restores a creator from the pending creation only after server validation for the current short link',async()=>{
+ location.hash='#/g/a7K9m2Ab_cD-1234?room='+id;
+ sessionStorage.setItem('jr-pending-group:https://test.supabase.co',JSON.stringify({ready:true,token}));
+ await mount();expect(cloud.readOnly).toBe(false);
+ expect(vi.mocked(createClient).mock.calls.some(([, ,options])=>options?.global?.headers?.['x-janroku-group']===token&&options?.global?.headers?.['x-janroku-view']==='a7K9m2Ab_cD-1234')).toBe(true);
+ expect(cloud.editorShareURL()).toContain('edit='+token);
+});
+it('never restores a creator token rejected for another short link',async()=>{
+ location.hash='#/g/a7K9m2Ab_cD-1234?room='+id;
+ sessionStorage.setItem('jr-pending-group:https://test.supabase.co',JSON.stringify({ready:true,token}));
+ vi.mocked(createClient).mockImplementation((_url,_key,options)=>{
+  const withEditor=!!options?.global?.headers?.['x-janroku-group'];
+  return {rpc:withEditor?vi.fn(async()=>({data:null,error:{code:'42501',message:'GROUP_NOT_FOUND'}})):rpc,from,channel} as unknown as ReturnType<typeof createClient>;
+ });
+ await mount();expect(cloud.readOnly).toBe(true);expect(cloud.editorShareURL()).toBeNull();
+});
+it('unlocks the current screen after a validated editor key without reloading',async()=>{
+ location.hash='#/g/a7K9m2Ab_cD-1234?room='+id;await mount();
+ expect(cloud.readOnly).toBe(true);
+ await act(async()=>{await cloud.authorizeGroup(token);});
+ expect(cloud.readOnly).toBe(false);expect(assign).not.toHaveBeenCalled();
+ expect(history.replaceState).toHaveBeenCalled();
+});
+it('returns an editing URL with both browser stores blocked',async()=>{
+ await mount();const original=rpc.getMockImplementation()!;
+ rpc.mockImplementation(async(name:string)=>name==='jr_group_short_link'?{data:{short_id:'a7K9m2Ab_cD-1234'},error:null}:original(name));
+ const get=vi.spyOn(Storage.prototype,'getItem').mockImplementation(()=>{throw Error('blocked');});
+ const set=vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw Error('blocked');});
+ try{const url=await cloud.createGroup('新しい仲間');expect(url).toMatch(/#\/g\/a7K9m2Ab_cD-1234\?edit=[a-f0-9]{64}$/);}finally{get.mockRestore();set.mockRestore();}
 });

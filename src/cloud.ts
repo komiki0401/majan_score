@@ -47,10 +47,12 @@ export function useCloud(onState:(state:State)=>void,enabled=true,workspace=true
  const [{mode:groupMode,token:urlToken}]=useState(groupAccess);
  const [shortRoute]=useState(shortGroupRoute);
  const [groupAvailable,setGroupAvailable]=useState<boolean|null>(null),[groupName,setGroupName]=useState(''),[groupError,setGroupError]=useState('');
+ const [groupCreationError,setGroupCreationError]=useState('');
+ const groupCheckGeneration=useRef(0);
  const pendingTournament=useRef<{key:string;state:State}|null>(null);
  const pendingGroup=useRef<{id:string;token:string;name:string;initialName?:string;nameRequest?:string;ready?:boolean}|null>(null);
  const [config,setConfig]=useState<CloudConfig|null>(()=>enabled?readConfig():null);
- const [groupToken]=useState(()=>urlToken??(shortRoute&&config?storedEditor(config.url,shortRoute.shortId):null));
+ const [groupToken,setGroupToken]=useState(()=>urlToken??(shortRoute&&config?storedEditor(config.url,shortRoute.shortId):null));
  const [shortId,setShortId]=useState<string|null>(shortRoute?.shortId??null);
  const readOnly=groupMode&&!!shortRoute&&!groupToken;
  // No sign-in, anonymous Auth account, session persistence, or Auth network requests.
@@ -72,12 +74,40 @@ export function useCloud(onState:(state:State)=>void,enabled=true,workspace=true
  const channel=groupMode?null:client.channel('jr-public-'+roomId).on('postgres_changes',{event:'*',schema:'public',table:'jr_public_events',filter:'room_id=eq.'+roomId},()=>{reader.invalidate();void control.run();}).subscribe(s=>{if(!alive)return;if(s==='SUBSCRIBED'){realtime=true;reader.invalidate();void control.run();}else if(s==='CHANNEL_ERROR'||s==='TIMED_OUT'||s==='CLOSED'){realtime=false;setStatus('再接続中・定期取得');}});
  return()=>{alive=false;control.stop();if(channel)void client.removeChannel(channel);};
  },[client,reader,roomId,apply,reloadChanges,groupMode,workspace]);
- useEffect(()=>{let alive=true;if(!client){setGroupAvailable(false);if(groupMode)setGroupError('このグループのURLを確認してください。');return;}void client.rpc('jr_group_status',{}, {get:true}).then(({data,error})=>{if(alive)setGroupAvailable(!error&&data?.version===1);});if(groupMode)void client.rpc('jr_group_info',{}, {get:true}).then(({data,error})=>{if(!alive)return;if(error||!data?.name){setGroupError('グループを開けませんでした。共有されたURLと接続を確認してください。');return;}setGroupName(data.name);setGroupError('');});return()=>{alive=false;};},[client,groupMode]);
+ const checkGroupAvailability=useCallback(async()=>{
+  const check=++groupCheckGeneration.current;
+  setGroupAvailable(null);setGroupCreationError('');
+  let message='';
+  if(!client)message='接続設定を確認できません。ページを再読み込みしてください。（GROUP_CONFIG_MISSING）';
+  else try{
+   const {data,error}=await client.rpc('jr_group_status',{}, {get:true});
+   if(check!==groupCheckGeneration.current)return false;
+   if(!error&&data?.version===1){setGroupAvailable(true);return true;}
+   const code=error?.code;
+   if(code==='PGRST202'||code==='42883')message='グループ作成は準備中です。管理者による設定が必要です。（GROUP_API_UNAVAILABLE）';
+   else if(code==='42501'||code==='PGRST301'||code==='PGRST302')message='接続権限を確認できません。管理者に確認してください。（GROUP_PERMISSION_DENIED）';
+   else if(!error)message='グループ作成機能のバージョンを確認できません。ページを再読み込みしてください。（GROUP_API_VERSION）';
+   else message='接続を確認できませんでした。通信状況を確認して「接続を再確認」を押してください。（GROUP_CONNECTION_FAILED）';
+  }catch{message='接続を確認できませんでした。通信状況を確認して「接続を再確認」を押してください。（GROUP_CONNECTION_FAILED）';}
+  if(check!==groupCheckGeneration.current)return false;
+  setGroupAvailable(false);setGroupCreationError(message);return false;
+ },[client]);
+ useEffect(()=>{void checkGroupAvailability();return()=>{groupCheckGeneration.current++;};},[checkGroupAvailability]);
+ useEffect(()=>{let alive=true;if(!client){if(groupMode)setGroupError('このグループのURLを確認してください。');return;}if(groupMode)void client.rpc('jr_group_info',{}, {get:true}).then(({data,error})=>{if(!alive)return;if(error||!data?.name){setGroupError('グループを開けませんでした。共有されたURLと接続を確認してください。');return;}setGroupName(data.name);setGroupError('');});return()=>{alive=false;};},[client,groupMode]);
  useEffect(()=>{if(!client||!config||!groupMode||!groupToken)return;let alive=true;void issueShortLink(config,groupToken,client).then(id=>{if(alive&&id){setShortId(id);if(shortRoute?.editorToken&&rememberEditor(config.url,id,groupToken))history.replaceState(null,'',shortGroupURL(id,roomId??undefined));}}).catch(()=>{});return()=>{alive=false;};},[client,config,groupMode,groupToken]);
- async function authorizeGroup(token:string){if(!config||!shortId||!/^[a-f0-9]{64}$/.test(token))throw Error('編集キーを確認してください。');const result=await groupClient(config,token,shortId).rpc('jr_group_info',{}, {get:true});if(result.error||!result.data?.id)throw Error('編集キーを確認できませんでした。共有相手から受け取ったキーを確認してください。');rememberEditor(config.url,shortId,token);location.hash=shortGroupURL(shortId,roomId??undefined,token).split('#')[1];}
+ // Recover only a creator token that the server validates for this exact short link.
+ useEffect(()=>{
+  if(!config||!shortId||groupToken)return;
+  let token:string;try{const pending=JSON.parse(sessionStorage.getItem('jr-pending-group:'+config.url)??'null');if(!pending?.ready||typeof pending.token!=='string'||!/^[a-f0-9]{64}$/.test(pending.token))return;token=pending.token;}catch{return;}
+  let alive=true;
+  void Promise.resolve(groupClient(config,token,shortId).rpc('jr_group_info',{}, {get:true})).then(({data,error})=>{if(alive&&!error&&data?.id){rememberEditor(config.url,shortId,token);setGroupToken(token);}}).catch(()=>{});
+  return()=>{alive=false;};
+ },[config,shortId,groupToken]);
+ async function authorizeGroup(token:string){if(!config||!shortId||!/^[a-f0-9]{64}$/.test(token))throw Error('編集キーを確認してください。');const result=await groupClient(config,token,shortId).rpc('jr_group_info',{}, {get:true});if(result.error||!result.data?.id)throw Error('編集キーを確認できませんでした。共有相手から受け取ったキーを確認してください。');const saved=rememberEditor(config.url,shortId,token);setGroupToken(token);history.replaceState(null,'',shortGroupURL(shortId,roomId??undefined,saved?undefined:token));}
  function privateGroupURL(token:string,id?:string){return groupShareURL(token,id);}
  async function createGroup(name:string){
-  if(!client||!groupAvailable)throw Error('グループを作成できません。接続を確認してからお試しください。');
+  if(!client)throw Error(groupCreationError||'接続設定を確認できません。ページを再読み込みしてください。（GROUP_CONFIG_MISSING）');
+  if(groupAvailable!==true&&!await checkGroupAvailability())throw Error('グループ作成の接続を確認できませんでした。画面の案内を確認し、接続を再確認してください。');
   const trimmed=name.trim();if(!trimmed||trimmed.length>60)throw Error('グループ名は1〜60文字で入力してください。');
   const storageKey='jr-pending-group:'+config!.url;
   let pending=pendingGroup.current;
@@ -100,7 +130,7 @@ export function useCloud(onState:(state:State)=>void,enabled=true,workspace=true
   if(typeof data.room_id!=='string'||!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.room_id))throw Error('作成結果を確認できませんでした。同じ名前で再試行してください。（INVALID_GROUP_RESPONSE）');
   if(pending.initialName&&pending.nameRequest&&!pending.ready){await prepareGroupTournament(config!,pending.token,data.room_id,trimmed,pending.initialName,pending.nameRequest);pending.ready=true;try{sessionStorage.setItem(storageKey,JSON.stringify(pending));}catch{}}
   const alias=await issueShortLink(config!,pending.token);
-  const url=alias?shortGroupURL(alias,undefined,storedEditor(config!.url,alias)===pending.token?undefined:pending.token):privateGroupURL(pending.token,data.room_id);
+  const url=alias?shortGroupURL(alias,undefined,pending.token):privateGroupURL(pending.token,data.room_id);
   // Retain the identity so reopening the form or retrying after navigation recovers the same group.
   pendingGroup.current=pending;
   return url;
@@ -127,7 +157,7 @@ export function useCloud(onState:(state:State)=>void,enabled=true,workspace=true
  function configure(next:CloudConfig){if(!validConfig(next))throw Error('Project URLと公開用Publishable keyを入力してください。Secret key・service_roleは使用できません。');localStorage.setItem('janroku-cloud-config',JSON.stringify(next));selectRoom(null);setConfig(next);setMessage('接続設定を保存しました。大会を選ぶか、新しく作成してください。');}
  async function createRoom(initial:State,autoNameDay?:string){if(readOnly)throw Error('READ_ONLY');if(!client||busy.current)throw Error('NOT_CONNECTED');busy.current=true;setSaving(true);try{if(autoNameDay&&reader){const key=stableJSON({project:config?.url,groupToken,initial:{...initial,name:''},autoNameDay});if(pendingTournament.current?.key===key)initial=pendingTournament.current.state;else{reader.invalidate();const index=await reader.index();const existing=await loadTournamentScores(index,id=>reader.room(id,index.find(row=>row.id===id)?.version),new Map(),null);initial={...initial,name:tournamentName(autoNameDay,existing.map(room=>room.state.name))};pendingTournament.current={key,state:initial};}}const normalized=sharingState(initial);const req=await requestId('create',normalized);const {data,error}=await client.rpc(groupRPC('jr_public_create',groupMode),{request_id:req,device_id:device.current,initial_state:normalized});const next=unwrap<Room>(data,error);reader?.prime(next);reader?.invalidate();await reloadRooms();try{localStorage.removeItem(groupMode?'jr-group-pending:'+groupToken:'jr-public-pending');}catch{}pendingTournament.current=null;return next;}finally{busy.current=false;setSaving(false);}}
  function shareURL(id?:string){if(groupMode)return shortId?shortGroupURL(shortId,id):groupToken?privateGroupURL(groupToken,id):location.origin+location.pathname; const url=new URL(location.origin+location.pathname);const p=new URLSearchParams();if(config){p.set('project',config.url);p.set('key',config.key);}if(id)p.set('room',id);url.hash=p.toString();return url.href;}
- return {readOnly,shortId,authorizeGroup,editorShareURL:(id?:string)=>groupToken?(shortId?shortGroupURL(shortId,id,groupToken):privateGroupURL(groupToken,id)):null,groupMode,groupName,groupError,groupAvailable,createGroup,config,client,roomId,room,rooms,changes,status,message,setMessage,saving,loading,active:!!roomId,configure,selectRoom,saveRemote,renameRoom,createRoom,shareURL,reloadRooms,reloadChanges,latest:()=>ref.current,
+ return {readOnly,shortId,authorizeGroup,editorShareURL:(id?:string)=>groupToken?(shortId?shortGroupURL(shortId,id,groupToken):privateGroupURL(groupToken,id)):null,groupMode,groupName,groupError,groupAvailable,groupCreationError,checkGroupAvailability,createGroup,config,client,roomId,room,rooms,changes,status,message,setMessage,saving,loading,active:!!roomId,configure,selectRoom,saveRemote,renameRoom,createRoom,shareURL,reloadRooms,reloadChanges,latest:()=>ref.current,
   restore:async(changeId:string)=>{if(!roomId)throw Error('NOT_CONNECTED');return mutate(roomId,{restore:changeId});},
   archive:async(item:RoomSummary)=>mutate(item.id,{changes:[{kind:'archive',id:item.id,before:{deleted_at:item.deleted_at},after:{deleted_at:'archive'}}]}),
   restoreRoom:async(id:string)=>{const list=await reloadChanges(id);const log=list.find(c=>c.kind==='archive'&&(c.after_data as {deleted_at?:string})?.deleted_at);if(!log)throw Error('NOT_FOUND');return mutate(id,{restore:log.id});}

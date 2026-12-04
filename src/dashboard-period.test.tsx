@@ -73,3 +73,34 @@ describe('dashboard across every public tournament',()=>{
  it('refreshes another tournament without changing the selected period or overwriting the input state',async()=>{const env=setup();await act(async()=>root.render(<App/>));await tab('ダッシュボード');await click(button('全大会・累計'));const b=env.data.get('b')!;env.data.set('b',{...b,version:2,state:{...b.state,games:[...b.state.games,{...b.state.games[0],id:'remote-extra',playedOn:'2026-07-08'}]}});cloud={...cloud,rooms:env.summaries()};await act(async()=>root.render(<App/>));await click(button('全大会を更新'));expect(counts()[0]).toBe('5半荘');expect(points('佐藤')).toBe(140);expect(JSON.parse(localStorage.getItem('janroku-v1')!)).toEqual(fixture());});
  it('does not present a partial ranking when a tournament refresh fails',async()=>{const env=setup();await act(async()=>root.render(<App/>));await tab('ダッシュボード');await click(button('全大会・累計'));expect(points('佐藤')).toBe(80);env.fail();env.data.set('b',{...env.data.get('b')!,version:2});cloud={...cloud,rooms:env.summaries()};await act(async()=>root.render(<App/>));await click(button('全大会を更新'));expect(host.querySelector('.global-ranking-scope [role="alert"]')?.textContent).toContain('前回取得できた全大会');expect(points('佐藤')).toBe(80);expect(counts()[0]).toBe('4半荘');});
 });
+it('keeps score navigation on score entry and explains participant access for viewing links',async()=>{
+ cloud={...cloud,client:{} as CloudConnection['client'],groupMode:true,groupName:'仲間',groupError:'',readOnly:true,shortId:'a7K9m2Ab_cD-1234',editorShareURL:()=>null};
+ // Start without background tournament reads; the access panel is the entry point.
+ cloud.client={rpc:vi.fn(async()=>({data:[],error:null}))} as unknown as CloudConnection['client'];
+ await act(async()=>root.render(<App/>));await tab('スコア入力＋');
+ expect(host.querySelector('nav .selected')?.textContent).toBe('スコア入力＋');
+ expect(host.querySelector('.date-management')).toBeNull();
+ expect(host.querySelector('[aria-label="グループの編集キー"]')).not.toBeNull();
+ expect(host.textContent).toContain('参加者登録・スコア入力には');
+ await tab('大会管理');
+ expect(host.querySelector('[aria-label="グループの編集キー"]')).not.toBeNull();
+ expect(cloud.saveRemote).not.toHaveBeenCalled();
+});
+it('allows registering four participants and saving a score after editor access is restored',async()=>{
+ const id='11111111-1111-4111-8111-111111111111';
+ cloud={...cloud,client:{rpc:vi.fn(async()=>({data:[],error:null}))} as unknown as CloudConnection['client'],groupMode:true,groupName:'仲間',groupError:'',readOnly:true,shortId:'a7K9m2Ab_cD-1234',editorShareURL:()=>null};
+ await act(async()=>root.render(<App/>));await loadRoom(id,{...structuredClone(emptyState),name:'今日の大会'});
+ await tab('スコア入力＋');
+ cloud={...cloud,readOnly:false};await act(async()=>root.render(<App/>));
+ expect(host.querySelector('.score-panel')).not.toBeNull();
+ await click(button('参加者を登録'));
+ for(const name of ['東さん','南さん','西さん','北さん']){
+  const input=host.querySelector<HTMLInputElement>('[aria-label="参加者名"]')!;
+  expect(input.disabled).toBe(false);
+  await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,name);input.dispatchEvent(new Event('input',{bubbles:true}));});
+  await act(async()=>host.querySelector('form.add-player')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+ }
+ expect(cloud.room!.state.players.map(p=>p.name)).toEqual(['東さん','南さん','西さん','北さん']);
+ await tab('スコア入力＋');await click(button('計算結果を確認'));await click(button('この結果を保存'));
+ expect(cloud.room!.state.games).toHaveLength(1);expect(cloud.saveRemote).toHaveBeenCalledTimes(5);
+});
