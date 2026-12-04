@@ -56,9 +56,11 @@ async function main(){
   console.log('Group API deployed: missing/unknown capabilities are denied. No group was created or modified.');
  }
  const linksStatus=await get('rpc/jr_group_links_status');
- if(linksStatus.status===404)console.log('Short URL/admin migration is not applied: legacy URLs remain available; admin access stays closed.');
+ if(linksStatus.status===404)fail('Shared URL API is missing. Apply the service and shared-links SQL before publishing.');
  else{
-  if(!linksStatus.ok||(await linksStatus.json()).version!==1)fail('Short URL API version check failed.');
+  const links=await linksStatus.json();
+  if(!linksStatus.ok||links.version!==1)fail('Short URL API version check failed.');
+  if(links.shared_writes!==true)fail('Shared writing is not enabled for existing URLs. Apply supabase/shared-links.sql before publishing.');
   for(const name of ['jr_admin_stats','jr_admin_groups']){const response=await get('rpc/'+name);if(![401,403].includes(response.status))fail('Anonymous admin access is not denied.');}
   let response;try{response=await fetch(root+'rpc/jr_group_info',{headers:{apikey:key,'x-janroku-view':'0'.repeat(16)},signal:AbortSignal.timeout(15000),redirect:'error'});}catch{fail('Short URL access probe failed (details withheld).');}
   if(![401,403].includes(response.status))fail('Unknown short IDs must be denied.');

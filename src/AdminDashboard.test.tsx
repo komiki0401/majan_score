@@ -19,7 +19,7 @@ async function mount(){await act(async()=>root.render(<AdminDashboard/>));}
 async function submit(){await act(async()=>host.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));}
 it('requests no management information before password plus MFA, uses memory auth and copies only viewing URLs',async()=>{
  await mount();expect(rpc).not.toHaveBeenCalled();expect(vi.mocked(createClient).mock.calls[0][2]?.auth).toMatchObject({persistSession:false,detectSessionInUrl:false});
- await submit();expect(host.textContent).toContain('認証アプリの確認');expect(rpc).not.toHaveBeenCalled();await submit();expect(verify).toHaveBeenCalled();expect(rpc.mock.calls.map(([name])=>name)).toEqual(['jr_admin_stats','jr_admin_groups']);expect(host.textContent).toContain('管理テスト');const input=host.querySelector('input[aria-label="管理テストの閲覧URL"]') as HTMLInputElement;expect(input.value).toContain('#/g/a7K9m2Ab_cD-1234');expect(input.value).not.toContain('edit=');
+ await submit();expect(host.textContent).toContain('認証アプリの確認');expect(rpc).not.toHaveBeenCalled();await submit();expect(verify).toHaveBeenCalled();expect(rpc.mock.calls.map(([name])=>name)).toEqual(['jr_admin_stats','jr_admin_groups']);expect(host.textContent).toContain('管理テスト');const input=host.querySelector('input[aria-label="管理テストの共有URL"]') as HTMLInputElement;expect(input.value).toContain('#/g/a7K9m2Ab_cD-1234');expect(input.value).not.toContain('edit=');
  await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='ログアウト')!.click());expect(signOut).toHaveBeenCalled();expect(host.textContent).not.toContain('管理テスト');
 });
 it('does not show management data when the database rejects the user, even after MFA',async()=>{

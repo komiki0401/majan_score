@@ -56,12 +56,15 @@ begin
  return coalesce(editor_group,view_group);
 end;$$;
 create or replace function jr_group_private.require_editor() returns uuid
-language plpgsql stable security definer set search_path='' as $$
-declare target uuid:=jr_group_private.current_group();token text:=coalesce(nullif(current_setting('request.headers',true),''),'{}')::jsonb->>'x-janroku-group';
+language plpgsql volatile security definer set search_path='' as $$
+declare target uuid:=jr_group_private.current_group();
 begin
- if token is null or token!~'^[0-9a-f]{64}$' or not exists(select 1 from jr_group_private.groups where id=target and token_hash=encode(sha256(convert_to(token,'UTF8')),'hex')) then raise exception 'READ_ONLY' using errcode='42501';end if;
- return target;
+ -- Preserve serialization with group disable, export and deletion.
+ perform pg_advisory_xact_lock_shared(hashtextextended('janroku-group:'||target::text,0));
+ -- A valid group URL is sufficient for writing; current_group still scopes access.
+ return jr_group_private.current_group();
 end;$$;
+
 revoke all on function jr_group_private.current_group(),jr_group_private.require_editor() from public,anon,authenticated;
 
 create or replace function public.jr_group_apply(target uuid,request_id uuid,device_id uuid,operation jsonb) returns jsonb
@@ -77,7 +80,7 @@ language plpgsql security definer set search_path='' as $$begin
  return jsonb_build_object('short_id',jr_group_private.ensure_short_link(jr_group_private.require_editor()));
 end;$$;
 create or replace function public.jr_group_links_status() returns jsonb
-language sql stable set search_path='' as $$select '{"version":1}'::jsonb;$$;
+language sql stable set search_path='' as $$select '{"version":1,"shared_writes":true}'::jsonb;$$;
 revoke all on function public.jr_group_apply(uuid,uuid,uuid,jsonb),public.jr_group_tournament_create(uuid,uuid,jsonb),public.jr_group_short_link(),public.jr_group_links_status() from public;
 grant execute on function public.jr_group_apply(uuid,uuid,uuid,jsonb),public.jr_group_tournament_create(uuid,uuid,jsonb),public.jr_group_short_link(),public.jr_group_links_status() to anon,authenticated;
 -- Management metadata: no existing room state, score, history or token is rewritten.

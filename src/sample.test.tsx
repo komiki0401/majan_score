@@ -196,8 +196,8 @@ it('offers the two landing actions without polling existing tournament data',asy
  try{await act(async()=>root.render(<Landing/>));expect(host.querySelector('.ranking-panel')).toBeNull();expect(button('サンプルを体験する').getAttribute('aria-expanded')).toBe('false');expect(button('自分の雀録を作る')).toBeTruthy();expect(host.querySelector('a[href="#legacy"]')).toBeNull();
  expect(host.querySelector<HTMLElement>('.landing-start')?.hidden).toBe(true);expect(host.querySelector('[aria-label="新しい雀録のグループ名"]')).toBeNull();
  await click(button('自分の雀録を作る'));expect(host.querySelector<HTMLElement>('.landing-start')?.hidden).toBe(false);expect(host.querySelector('[aria-label="新しい雀録のグループ名"]')).not.toBeNull();
- expect(rpc.mock.calls).toHaveLength(1);await click(button('グループ作成を閉じる'));expect(host.querySelector<HTMLElement>('.landing-start')?.hidden).toBe(true);
- await act(async()=>vi.advanceTimersByTimeAsync(60000));expect(rpc.mock.calls).toHaveLength(1);}finally{vi.useRealTimers();}
+ expect(rpc.mock.calls).toHaveLength(2);await click(button('グループ作成を閉じる'));expect(host.querySelector<HTMLElement>('.landing-start')?.hidden).toBe(true);
+ await act(async()=>vi.advanceTimersByTimeAsync(60000));expect(rpc.mock.calls).toHaveLength(2);}finally{vi.useRealTimers();}
 });
 
 it('lets visitors score and inspect graphs on the home page, then resets on reload without touching saved records',async()=>{

@@ -47,13 +47,12 @@ begin
 end;$$;
 create or replace function jr_group_private.require_editor() returns uuid
 language plpgsql volatile security definer set search_path='' as $$
-declare target uuid:=jr_group_private.current_group();token text:=coalesce(nullif(current_setting('request.headers',true),''),'{}')::jsonb->>'x-janroku-group';
+declare target uuid:=jr_group_private.current_group();
 begin
- -- Serialize in-flight writes with disable/export/delete and then recheck access.
+ -- Preserve serialization with group disable, export and deletion.
  perform pg_advisory_xact_lock_shared(hashtextextended('janroku-group:'||target::text,0));
- target:=jr_group_private.current_group();
- if token is null or token!~'^[0-9a-f]{64}$' or not exists(select 1 from jr_group_private.groups where id=target and token_hash=encode(sha256(convert_to(token,'UTF8')),'hex')) then raise exception 'READ_ONLY' using errcode='42501';end if;
- return target;
+ -- A valid group URL is sufficient for writing; current_group still scopes access.
+ return jr_group_private.current_group();
 end;$$;
 
 -- Deterministic complete group snapshot. Shared rate buckets and admin records

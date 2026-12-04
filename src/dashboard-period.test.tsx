@@ -81,7 +81,7 @@ it('keeps score navigation on score entry and explains participant access for vi
  expect(host.querySelector('nav .selected')?.textContent).toBe('スコア入力＋');
  expect(host.querySelector('.date-management')).toBeNull();
  expect(host.querySelector('[aria-label="グループの編集キー"]')).toBeNull();
- expect(host.textContent).toContain('グループの共有URLから開き直す');
+ expect(host.textContent).toContain('このURLを開いた全員が参加者登録・スコア入力');
  await tab('大会管理');
  expect(host.querySelector('[aria-label="グループの編集キー"]')).toBeNull();
  expect(cloud.saveRemote).not.toHaveBeenCalled();

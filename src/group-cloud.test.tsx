@@ -159,3 +159,21 @@ it('opens the same shared URL in a fresh browser with no saved editing access an
   expect(rpc.mock.calls.some(([name])=>name==='jr_group_apply')).toBe(true);
  }finally{get.mockRestore();set.mockRestore();}
 });
+it('lets a fresh browser write through an existing short URL after shared writing is enabled',async()=>{
+ location.hash='#/g/a7K9m2Ab_cD-1234?room='+id;
+ const original=rpc.getMockImplementation()!;
+ rpc.mockImplementation(async(name:string)=>name==='jr_group_links_status'?{data:{version:1,shared_writes:true},error:null}:name==='jr_group_apply'?{data:{id,state:emptyState,version:2,updated_at:'date',deleted_at:null},error:null}:original(name));
+ await mount();expect(cloud.readOnly).toBe(false);
+ expect(cloud.shareURL()).toBe('https://example.com/majan_score/#/g/a7K9m2Ab_cD-1234');
+ expect(vi.mocked(createClient).mock.calls.at(-1)?.[2]?.global?.headers).toEqual({'x-janroku-view':'a7K9m2Ab_cD-1234'});
+ const base=cloud.room!.state;await act(async()=>{await cloud.saveRemote({...base,players:[{id:'p1',name:'誰でも参加'}]},base);});
+ expect(rpc.mock.calls.some(([name])=>name==='jr_group_apply')).toBe(true);
+});
+it('uses the same short shared URL for legacy editing invitations and new groups',async()=>{
+ location.hash='#/g/a7K9m2Ab_cD-1234?edit='+token;
+ const original=rpc.getMockImplementation()!;
+ rpc.mockImplementation(async(name:string)=>name==='jr_group_links_status'?{data:{version:1,shared_writes:true},error:null}:name==='jr_group_short_link'?{data:{short_id:'a7K9m2Ab_cD-1234'},error:null}:original(name));
+ await mount();const shared='https://example.com/majan_score/#/g/a7K9m2Ab_cD-1234';
+ expect(cloud.shareURL()).toBe(shared);expect(history.replaceState).toHaveBeenCalledWith(null,'',shared);
+ expect(await cloud.createGroup('仲間')).toBe(shared);
+});
