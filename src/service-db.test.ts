@@ -72,3 +72,14 @@ it('enforces table RLS even if a direct select privilege is accidentally added, 
  await db.exec('reset role');await db.exec('grant usage on schema jr_group_private to authenticated;grant select on jr_group_private.admin_users,jr_group_private.group_links to authenticated;');await db.exec('set role authenticated');await identity(admin);expect((await db.query('select * from jr_group_private.admin_users')).rows).toEqual([]);expect((await db.query('select * from jr_group_private.group_links')).rows).toEqual([]);
  await db.exec('reset role');await db.query('delete from jr_group_private.admin_users where user_id=$1',[admin]);await db.exec('set role authenticated');await expect(call('jr_admin_stats')).rejects.toThrow('ADMIN_REQUIRED');await expect(call('jr_admin_groups')).rejects.toThrow('ADMIN_REQUIRED');
 });
+it('creates a tournament through the same shared link after all its tournaments are archived',async()=>{
+ await db.exec('set role anon');await headers({'x-janroku-view':linkB});
+ const old=await call('jr_group_room',[groupB]);
+ const archived=await call('jr_group_apply',[groupB,crypto.randomUUID(),device,{changes:[{kind:'archive',id:groupB,before:{deleted_at:null},after:{deleted_at:'archive'}}]}]);
+ expect(archived.deleted_at).toBeTruthy();expect(await call('jr_group_list',[false])).toEqual([]);
+ const created=await call('jr_group_tournament_create',[crypto.randomUUID(),device,{...emptyState,name:'再開の大会'}]);
+ expect(created.id).not.toBe(groupB);expect(created.deleted_at).toBeNull();expect(created.state.name).toBe('再開の大会');
+ expect((await call('jr_group_room',[groupB])).state).toEqual(old.state);
+ expect((await call('jr_group_room',[groupB])).deleted_at).toBe(archived.deleted_at);
+ expect((await call('jr_group_list',[false])).map((room:any)=>room.id)).toEqual([created.id]);
+});

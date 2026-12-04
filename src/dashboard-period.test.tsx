@@ -104,3 +104,41 @@ it('allows registering four participants and saving a score after editor access 
  await tab('スコア入力＋');await click(button('計算結果を確認'));await click(button('この結果を保存'));
  expect(cloud.room!.state.games).toHaveLength(1);expect(cloud.saveRemote).toHaveBeenCalledTimes(5);
 });
+it.each([false,true])('can restart a group with all tournaments deleted, with a selected archived room: %s',async(selected)=>{
+ const archivedId='11111111-1111-4111-8111-111111111111',newId='22222222-2222-4222-8222-222222222222';
+ const archived={id:archivedId,state:{...structuredClone(emptyState),name:'削除済み'},version:2,updated_at:'date',deleted_at:'2026-11-01T00:00:00Z'};
+ cloud={...cloud,client:{rpc:vi.fn(async()=>({data:[],error:null}))} as unknown as CloudConnection['client'],groupMode:true,groupName:'仲間',groupError:'',readOnly:false,config:{url:'https://test.supabase.co',key:'sb_publishable_test'},rooms:[{id:archivedId,name:'削除済み',players:0,games:0,version:2,updated_at:'date',deleted_at:archived.deleted_at}]};
+ await act(async()=>root.render(<App/>));if(selected){cloud={...cloud,active:true,roomId:archivedId,room:archived};await act(async()=>{remote(archived.state);root.render(<App/>);});}
+ cloud.createRoom=vi.fn(async(state:State)=>{const room={id:newId,state,version:1,updated_at:'date',deleted_at:null};cloud={...cloud,rooms:[...cloud.rooms,{id:newId,name:state.name,players:0,games:0,version:1,updated_at:'date',deleted_at:null}]};return room;});
+ cloud.selectRoom=vi.fn((id:string|null)=>{if(id===newId){const state=vi.mocked(cloud.createRoom).mock.calls[0][0];cloud={...cloud,active:true,roomId:newId,room:{id:newId,state,version:1,updated_at:'date',deleted_at:null}};remote(state);}});
+ await tab('スコア入力＋');expect(host.querySelector('[aria-label="スコア入力の大会作成"]')).not.toBeNull();
+ const input=host.querySelector<HTMLInputElement>('[aria-label="新しい大会名"]')!;
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,'再開の大会');input.dispatchEvent(new Event('input',{bubbles:true}));});
+ await act(async()=>host.querySelector('.room-create form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+ expect(cloud.createRoom).toHaveBeenCalledTimes(1);expect(cloud.selectRoom).toHaveBeenCalledWith(newId);
+ expect(host.querySelector('.score-tournament strong')?.textContent).toBe('再開の大会');expect(host.querySelector('[aria-label="スコア入力の大会作成"]')).toBeNull();
+ await click(button('参加者を登録'));expect(host.querySelector<HTMLInputElement>('[aria-label="参加者名"]')!.disabled).toBe(false);
+ expect(cloud.rooms[0].deleted_at).toBe(archived.deleted_at);expect(cloud.saveRemote).not.toHaveBeenCalled();
+ for(const name of ['東さん','南さん','西さん','北さん']){
+  const player=host.querySelector<HTMLInputElement>('[aria-label="参加者名"]')!;
+  await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(player,name);player.dispatchEvent(new Event('input',{bubbles:true}));});
+  await act(async()=>host.querySelector('form.add-player')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+ }
+ await tab('スコア入力＋');await click(button('計算結果を確認'));await click(button('この結果を保存'));
+ expect(cloud.room!.state.games).toHaveLength(1);expect(cloud.saveRemote).toHaveBeenCalledTimes(5);
+ expect(cloud.rooms[0].deleted_at).toBe(archived.deleted_at);
+});
+it('keeps tournament creation visible outside the collapsed tournament list',async()=>{
+ cloud={...cloud,client:{rpc:vi.fn(async()=>({data:[],error:null}))} as unknown as CloudConnection['client'],groupMode:true,groupName:'仲間',groupError:'',readOnly:false,config:{url:'https://test.supabase.co',key:'sb_publishable_test'}};
+ await act(async()=>root.render(<App/>));await tab('大会管理');
+ const list=host.querySelector<HTMLDetailsElement>('.tournament-list-disclosure')!;expect(list.open).toBe(false);
+ expect(host.querySelector('[aria-label="新しい大会名"]')).not.toBeNull();expect(list.contains(host.querySelector('.room-create'))).toBe(false);
+});
+it('shows creation failures in the empty score screen and keeps the name for retry',async()=>{
+ const createRoom=vi.fn().mockRejectedValue(Error('offline'));
+ cloud={...cloud,client:{rpc:vi.fn(async()=>({data:[],error:null}))} as unknown as CloudConnection['client'],groupMode:true,groupName:'仲間',groupError:'',readOnly:false,createRoom,config:{url:'https://test.supabase.co',key:'sb_publishable_test'}};
+ await act(async()=>root.render(<App/>));await tab('スコア入力＋');
+ const input=host.querySelector<HTMLInputElement>('[aria-label="新しい大会名"]')!,name=input.value;
+ await act(async()=>host.querySelector('.room-create form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+ expect(host.querySelector('[role="alert"]')?.textContent).toContain('offline');expect(input.value).toBe(name);expect(button('大会を作成').disabled).toBe(false);
+});
